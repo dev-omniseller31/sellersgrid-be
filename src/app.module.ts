@@ -24,6 +24,7 @@ import { SyncJobsModule } from './modules/sync-jobs/sync-jobs.module';
 import { OrganizationsModule } from './modules/organizations/organizations.module';
 import { AuthController } from './modules/auth/auth.controller';
 import { AuthService } from './modules/auth/auth.service';
+import { MailModule } from './modules/mail/mail.module';
 
 @Module({
   imports: [
@@ -78,6 +79,7 @@ import { AuthService } from './modules/auth/auth.service';
     ReportsModule,
     AnalyticsModule,
     SyncJobsModule,
+    MailModule,
   ],
 
   controllers: [AppController],

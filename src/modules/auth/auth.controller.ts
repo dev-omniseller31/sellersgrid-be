@@ -9,6 +9,8 @@ import { RefreshDto } from './dto/refresh.dto';
 import { Public } from './decorators/public.decorator';
 import { CurrentUser } from './decorators/current-user.decorator';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
+import { ForgotPasswordDto } from './dto/forgot-password.dto';
+import { ResetPasswordDto } from './dto/reset-password.dto';
 
 @ApiTags('Authentication')
 @Controller('auth')
@@ -86,5 +88,48 @@ export class AuthController {
     })
     async logout(@CurrentUser() user: AuthenticatedUser) {
         return this.authService.logout(user);
+    }
+
+    // ================================================
+    // POST /api/v1/auth/forgot-password
+    // ================================================
+
+    @Public()
+    @Post('forgot-password')
+    @HttpCode(HttpStatus.OK)
+    @Throttle({
+        default: {
+            ttl: 60_000,
+            limit: 3,
+        },
+    })
+    @ApiOperation({
+        summary: 'Request a password-reset email',
+        description: 'Sends a one-time password-reset link if the account exists.',
+    })
+    async forgotPassword(@Body() dto: ForgotPasswordDto) {
+        return this.authService.forgotPassword(dto);
+    }
+
+    // ================================================
+    // POST /api/v1/auth/reset-password
+    // ================================================
+
+    @Public()
+    @Post('reset-password')
+    @HttpCode(HttpStatus.OK)
+    @Throttle({
+        default: {
+            ttl: 60_000,
+            limit: 5,
+        },
+    })
+    @ApiOperation({
+        summary: 'Reset password using a valid token',
+        description:
+            'Updates the password and invalidates all previous login sessions.',
+    })
+    async resetPassword(@Body() dto: ResetPasswordDto) {
+        return this.authService.resetPassword(dto);
     }
 }

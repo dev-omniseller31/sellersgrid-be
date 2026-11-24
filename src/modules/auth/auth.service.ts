@@ -2,7 +2,11 @@ import {
     ConflictException,
     Injectable,
     UnauthorizedException,
+    BadRequestException,
+    Logger,
 } from '@nestjs/common';
+
+import { randomBytes } from 'node:crypto';
 
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
@@ -24,6 +28,13 @@ import { LoginDto } from './dto/login.dto';
 import { RefreshDto } from './dto/refresh.dto';
 
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
+
+import { User, UserDocument } from '../users/schemas/user.schema';
+
+import { MailService } from '../mail/mail.service';
+
+import { ForgotPasswordDto } from './dto/forgot-password.dto';
+import { ResetPasswordDto } from './dto/reset-password.dto';
 
 // --------------------------------------------------
 // JWT Configuration
@@ -61,16 +72,23 @@ function hashRefreshToken(token: string): string {
 
 @Injectable()
 export class AuthService {
+    private readonly logger = new Logger(AuthService.name);
+    
     constructor(
         private readonly usersService: UsersService,
-
         private readonly jwtService: JwtService,
-
         private readonly configService: ConfigService,
+        private readonly mailService: MailService,
 
+        // Refresh Session MongoDB Model
         @InjectModel(RefreshSession.name)
         private readonly sessionModel: Model<RefreshSessionDocument>,
-    ) { }
+
+        // User MongoDB Model
+        @InjectModel(User.name)
+        private readonly userModel: Model<UserDocument>,
+    ) {}
+
 
     // ================================================
     // 1. REGISTER
@@ -360,6 +378,215 @@ export class AuthService {
 
         return {
             message: 'Logged out successfully',
+        };
+    }
+
+    // ================================================
+    // FORGOT PASSWORD
+    // ================================================
+
+    async forgotPassword(dto: ForgotPasswordDto) {
+        // Never reveal whether an email is registered.
+        const response = {
+            message:
+                'If an account exists with this email, a password reset link will be sent.',
+        };
+
+        const email = dto.email.trim().toLowerCase();
+
+        const user = await this.usersService.findByEmail(email);
+
+        if (!user || !user.isActive) {
+            return response;
+        }
+
+        // Generate a cryptographically secure token.
+        const resetToken = randomBytes(32).toString('hex');
+
+        // Store only its SHA-256 hash.
+        const resetTokenHash = createHash('sha256')
+            .update(resetToken)
+            .digest('hex');
+
+        const now = new Date();
+
+        const expiryDate = new Date(now.getTime() + 15 * 60 * 1000);
+
+        // Prevent repeated requests for the same account
+        // within 60 seconds.
+        const cooldownDate = new Date(now.getTime() - 60 * 1000);
+
+        // Atomically issue or replace the reset token.
+        const updatedUser = await this.userModel
+            .findOneAndUpdate(
+                {
+                    _id: user._id,
+                    isActive: true,
+
+                    $or: [
+                        { passwordResetLastSentAt: null },
+                        {
+                            passwordResetLastSentAt: {
+                                $lte: cooldownDate,
+                            },
+                        },
+                    ],
+                },
+                {
+                    $set: {
+                        passwordResetTokenHash: resetTokenHash,
+                        passwordResetExpiresAt: expiryDate,
+                        passwordResetLastSentAt: now,
+                    },
+                },
+                {
+                    returnDocument: 'after',
+                    projection: { _id: 1 },
+                },
+            )
+            .exec();
+
+        if (!updatedUser) {
+            // A recent reset request may already exist.
+            return response;
+        }
+
+        try {
+            await this.mailService.sendPasswordResetEmail(email, resetToken);
+        } catch (error) {
+            this.logger.error(
+                'Password reset email delivery failed',
+                error instanceof Error ? error.stack : undefined,
+            );
+
+            // Clear this token if the SMTP operation fails.
+            // Match the hash to avoid clearing a newer token.
+            try {
+                await this.userModel
+                    .updateOne(
+                        {
+                            _id: user._id,
+                            passwordResetTokenHash: resetTokenHash,
+                        },
+                        {
+                            $unset: {
+                                passwordResetTokenHash: '',
+                                passwordResetExpiresAt: '',
+                                passwordResetLastSentAt: '',
+                            },
+                        },
+                    )
+                    .exec();
+            } catch (cleanupError) {
+                this.logger.error(
+                    'Could not clear failed password reset request',
+                    cleanupError instanceof Error ? cleanupError.stack : undefined,
+                );
+            }
+        }
+
+        return response;
+    }
+
+    // ================================================
+    // RESET PASSWORD
+    // ================================================
+
+    async resetPassword(dto: ResetPasswordDto) {
+        if (dto.newPassword !== dto.confirmPassword) {
+            throw new BadRequestException(
+                'New password and confirmation do not match',
+            );
+        }
+
+        // Convert the received token to its stored hash.
+        const resetTokenHash = createHash('sha256')
+            .update(dto.token.toLowerCase())
+            .digest('hex');
+
+        // Hash the new password before touching the user.
+        const passwordHash = await argon2.hash(dto.newPassword, {
+            type: argon2.argon2id,
+        });
+
+        // Atomically verify the reset token and update
+        // the password, preventing token reuse.
+        const user = await this.userModel
+            .findOneAndUpdate(
+                {
+                    passwordResetTokenHash: resetTokenHash,
+
+                    passwordResetExpiresAt: {
+                        $gt: new Date(),
+                    },
+
+                    isActive: true,
+                },
+                {
+                    $set: {
+                        passwordHash,
+                    },
+
+                    $unset: {
+                        passwordResetTokenHash: '',
+                        passwordResetExpiresAt: '',
+                        passwordResetLastSentAt: '',
+                    },
+
+                    // Invalidate previously issued JWTs.
+                    $inc: {
+                        tokenVersion: 1,
+                    },
+                },
+                {
+                    returnDocument: 'after',
+                    projection: {
+                        _id: 1,
+                        email: 1,
+                    },
+                },
+            )
+            .exec();
+
+        if (!user) {
+            throw new BadRequestException('Invalid or expired password reset token');
+        }
+
+        // Revoke every existing refresh session.
+        try {
+            await this.sessionModel
+                .updateMany(
+                    {
+                        userId: user._id,
+                        revokedAt: null,
+                    },
+                    {
+                        $set: {
+                            revokedAt: new Date(),
+                        },
+                    },
+                )
+                .exec();
+        } catch (error) {
+            // JWTs are already invalidated by tokenVersion.
+            this.logger.error(
+                'Failed to mark old sessions as revoked',
+                error instanceof Error ? error.stack : undefined,
+            );
+        }
+
+        // Notify the user that their password changed.
+        try {
+            await this.mailService.sendPasswordChangedEmail(user.email);
+        } catch (error) {
+            this.logger.error(
+                'Password change notification could not be sent',
+                error instanceof Error ? error.stack : undefined,
+            );
+        }
+
+        return {
+            message: 'Password reset successfully. Please log in again.',
         };
     }
 }

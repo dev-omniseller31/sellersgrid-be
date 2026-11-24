@@ -50,6 +50,33 @@ export class User {
 
     @Prop({ default: 0 })
     tokenVersion: number;
+
+
+  // Password reset token (SHA-256 hash only)
+  @Prop({
+    type: String,
+    select: false,
+    index: true,
+    default: null,
+  })
+  passwordResetTokenHash?: string | null;
+
+  // Expiration time for the current reset token
+  @Prop({
+    type: Date,
+    select: false,
+    default: null,
+  })
+  passwordResetExpiresAt?: Date | null;
+
+  // Rate-limit repeated requests for this account
+  @Prop({
+    type: Date,
+    select: false,
+    default: null,
+  })
+  passwordResetLastSentAt?: Date | null;
+
 }
 
 export const UserSchema = SchemaFactory.createForClass(User);
