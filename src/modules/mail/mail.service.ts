@@ -12,13 +12,10 @@ export class MailService {
         this.transporter = nodemailer.createTransport({
             host: this.configService.getOrThrow<string>('SMTP_HOST'),
             port,
-
             secure: this.configService.get<string>('SMTP_SECURE') === 'true',
 
             // Require TLS in production when using STARTTLS.
-            requireTLS:
-                this.configService.get<string>('NODE_ENV') === 'production' &&
-                port !== 465,
+            requireTLS: this.configService.get<string>('NODE_ENV') === 'production' && port !== 465,
 
             auth: {
                 user: this.configService.getOrThrow<string>('SMTP_USER'),
@@ -28,23 +25,16 @@ export class MailService {
     }
 
     // Send the password-reset link.
-    async sendPasswordResetEmail(
-        email: string,
-        resetToken: string,
-    ): Promise<void> {
+    async sendPasswordResetEmail(email: string, resetToken: string): Promise<void> {
         const frontendUrl = this.configService.getOrThrow<string>('FRONTEND_URL');
-
         const resetUrl = new URL('/reset-password', frontendUrl);
 
         resetUrl.searchParams.set('token', resetToken);
 
         await this.transporter.sendMail({
             from: this.configService.getOrThrow<string>('SMTP_FROM'),
-
             to: email,
-
             subject: 'Reset your SellersGrid password',
-
             text: [
                 'Hello,',
                 '',
@@ -66,11 +56,8 @@ export class MailService {
     async sendPasswordChangedEmail(email: string): Promise<void> {
         await this.transporter.sendMail({
             from: this.configService.getOrThrow<string>('SMTP_FROM'),
-
             to: email,
-
             subject: 'Your SellersGrid password was changed',
-
             text: [
                 'Hello,',
                 '',

@@ -1,21 +1,13 @@
 
 import { Module } from '@nestjs/common';
-import { MongooseModule } from '@nestjs/mongoose';
+import { TypeOrmModule } from '@nestjs/typeorm';
 
+import { UserEntity } from './entities/user.entity';
 import { UsersService } from './users.service';
-import {
-  User,
-  UserSchema,
-} from './schemas/user.schema';
 
 @Module({
   imports: [
-    MongooseModule.forFeature([
-      {
-        name: User.name,
-        schema: UserSchema,
-      },
-    ]),
+    TypeOrmModule.forFeature([UserEntity]),
   ],
 
   providers: [UsersService],

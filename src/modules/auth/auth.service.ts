@@ -7,21 +7,15 @@ import {
 } from '@nestjs/common';
 
 import { randomBytes } from 'node:crypto';
-
 import { ConfigService } from '@nestjs/config';
-import { InjectModel } from '@nestjs/mongoose';
 import { JwtService } from '@nestjs/jwt';
 
 import { createHash, randomUUID } from 'node:crypto';
 import * as argon2 from 'argon2';
-import { Model, Types } from 'mongoose';
-
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository, IsNull, MoreThan } from 'typeorm';
+import { isUUID } from 'class-validator';
 import { UsersService } from '../users/users.service';
-
-import {
-    RefreshSession,
-    RefreshSessionDocument,
-} from './schemas/refresh-session.schema';
 
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
@@ -29,12 +23,11 @@ import { RefreshDto } from './dto/refresh.dto';
 
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
 
-import { User, UserDocument } from '../users/schemas/user.schema';
-
+import { UserEntity } from '../users/entities/user.entity';
 import { MailService } from '../mail/mail.service';
-
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
+import { RefreshSessionEntity } from './entities/refresh-session.entity';
 
 // --------------------------------------------------
 // JWT Configuration
@@ -73,22 +66,20 @@ function hashRefreshToken(token: string): string {
 @Injectable()
 export class AuthService {
     private readonly logger = new Logger(AuthService.name);
-    
+
     constructor(
         private readonly usersService: UsersService,
         private readonly jwtService: JwtService,
         private readonly configService: ConfigService,
         private readonly mailService: MailService,
 
-        // Refresh Session MongoDB Model
-        @InjectModel(RefreshSession.name)
-        private readonly sessionModel: Model<RefreshSessionDocument>,
+        // Refresh Session PostgreSQL Entity
+        @InjectRepository(UserEntity)
+        private readonly userRepository: Repository<UserEntity>,
 
-        // User MongoDB Model
-        @InjectModel(User.name)
-        private readonly userModel: Model<UserDocument>,
-    ) {}
-
+        @InjectRepository(RefreshSessionEntity)
+        private readonly sessionRepository: Repository<RefreshSessionEntity>,
+    ) { }
 
     // ================================================
     // 1. REGISTER
@@ -121,7 +112,7 @@ export class AuthService {
             return {
                 message: 'User registered successfully',
                 user: {
-                    id: user._id.toString(),
+                    id: user.id.toString(),
                     firstName: user.firstName,
                     lastName: user.lastName,
                     email: user.email,
@@ -130,9 +121,18 @@ export class AuthService {
                 },
             };
         } catch (error) {
-            // Handle concurrent duplicate registration attempts.
-            if ((error as { code?: number }).code === 11000) {
-                throw new ConflictException('Email address is already registered');
+            const databaseError = error as {
+                code?: string;
+                driverError?: {
+                    code?: string;
+                    constraint?: string;
+                };
+            };
+
+            const errorCode = databaseError.driverError?.code ?? databaseError.code;
+
+            if (errorCode === '23505') {
+                throw new ConflictException('A record with this unique value already exists');
             }
 
             throw error;
@@ -162,22 +162,22 @@ export class AuthService {
             throw new UnauthorizedException('Invalid email or password');
         }
 
-        const userId = user._id.toString();
+        const userId = user.id;
 
         // Pre-generate a MongoDB session ID.
-        const sessionId = new Types.ObjectId();
+        const sessionId = randomUUID();
 
         // Generate access and refresh tokens.
         const tokens = await this.generateTokens(
             userId,
-            sessionId.toString(),
+            sessionId,
             user.tokenVersion,
         );
 
         // Persist the session before returning tokens.
-        await this.sessionModel.create({
-            _id: sessionId,
-            userId: user._id,
+        await this.sessionRepository.insert({
+            id: sessionId,
+            userId: user.id,
             refreshTokenHash: hashRefreshToken(tokens.refreshToken),
             expiresAt: new Date(Date.now() + REFRESH_TOKEN_MS),
             revokedAt: null,
@@ -283,8 +283,8 @@ export class AuthService {
             payload.typ !== 'refresh' ||
             !payload.jti ||
             !Number.isInteger(payload.tv) ||
-            !Types.ObjectId.isValid(payload.sub) ||
-            !Types.ObjectId.isValid(payload.sid)
+            !isUUID(payload.sub) ||
+            !isUUID(payload.sid)
         ) {
             throw new UnauthorizedException('Invalid refresh token');
         }
@@ -304,46 +304,31 @@ export class AuthService {
         );
 
         // Atomically replace the stored refresh token hash.
-        const updatedSession = await this.sessionModel
-            .findOneAndUpdate(
-                {
-                    _id: payload.sid,
-                    userId: payload.sub,
-                    refreshTokenHash: hashRefreshToken(dto.refreshToken),
-                    revokedAt: null,
-                    expiresAt: {
-                        $gt: new Date(),
-                    },
-                },
-                {
-                    $set: {
-                        refreshTokenHash: hashRefreshToken(newTokens.refreshToken),
-                        expiresAt: new Date(Date.now() + REFRESH_TOKEN_MS),
-                    },
-                },
-                {
-                    new: true,
-                },
-            )
-            .exec();
+        const result = await this.sessionRepository.update(
+            {
+                id: payload.sid,
+                userId: payload.sub,
+                refreshTokenHash: hashRefreshToken(dto.refreshToken),
+                revokedAt: IsNull(),
+                expiresAt: MoreThan(new Date()),
+            },
+            {
+                refreshTokenHash: hashRefreshToken(newTokens.refreshToken),
+                expiresAt: new Date(Date.now() + REFRESH_TOKEN_MS),
+            },
+        );
 
-        if (!updatedSession) {
-            // A signed but stale token may have been reused.
-            // Revoke the session as a defensive measure.
-            await this.sessionModel
-                .updateOne(
-                    {
-                        _id: payload.sid,
-                        userId: payload.sub,
-                        revokedAt: null,
-                    },
-                    {
-                        $set: {
-                            revokedAt: new Date(),
-                        },
-                    },
-                )
-                .exec();
+        if (result.affected !== 1) {
+            await this.sessionRepository.update(
+                {
+                    id: payload.sid,
+                    userId: payload.sub,
+                    revokedAt: IsNull(),
+                },
+                {
+                    revokedAt: new Date(),
+                },
+            );
 
             throw new UnauthorizedException(
                 'Refresh token reused or session expired',
@@ -361,24 +346,18 @@ export class AuthService {
     // ================================================
 
     async logout(user: AuthenticatedUser) {
-        await this.sessionModel
-            .updateOne(
-                {
-                    _id: user.sessionId,
-                    userId: user.userId,
-                    revokedAt: null,
-                },
-                {
-                    $set: {
-                        revokedAt: new Date(),
-                    },
-                },
-            )
-            .exec();
+        await this.sessionRepository.update(
+            {
+                id: user.sessionId,
+                userId: user.userId,
+                revokedAt: IsNull(),
+            },
+            {
+                revokedAt: new Date(),
+            },
+        );
 
-        return {
-            message: 'Logged out successfully',
-        };
+        return { message: 'Logged out successfully' };
     }
 
     // ================================================
@@ -386,7 +365,7 @@ export class AuthService {
     // ================================================
 
     async forgotPassword(dto: ForgotPasswordDto) {
-        // Never reveal whether an email is registered.
+        // Always return a generic response. This helps prevent account enumeration.
         const response = {
             message:
                 'If an account exists with this email, a password reset link will be sent.',
@@ -394,62 +373,70 @@ export class AuthService {
 
         const email = dto.email.trim().toLowerCase();
 
+        // ========================================
+        // 1. Find registered user
+        // ========================================
+
         const user = await this.usersService.findByEmail(email);
 
         if (!user || !user.isActive) {
             return response;
         }
 
-        // Generate a cryptographically secure token.
-        const resetToken = randomBytes(32).toString('hex');
+        // ========================================
+        // 2. Generate secure reset token
+        // ========================================
 
-        // Store only its SHA-256 hash.
+        const resetToken = randomBytes(32).toString('hex');
         const resetTokenHash = createHash('sha256')
             .update(resetToken)
             .digest('hex');
 
         const now = new Date();
 
+        // Reset token expires after 15 minutes.
         const expiryDate = new Date(now.getTime() + 15 * 60 * 1000);
 
-        // Prevent repeated requests for the same account
-        // within 60 seconds.
+        // Allow one reset email per 60 seconds.
         const cooldownDate = new Date(now.getTime() - 60 * 1000);
 
-        // Atomically issue or replace the reset token.
-        const updatedUser = await this.userModel
-            .findOneAndUpdate(
-                {
-                    _id: user._id,
-                    isActive: true,
+        // ========================================
+        // 3. Atomically update PostgreSQL
+        // ========================================
 
-                    $or: [
-                        { passwordResetLastSentAt: null },
-                        {
-                            passwordResetLastSentAt: {
-                                $lte: cooldownDate,
-                            },
-                        },
-                    ],
-                },
+        const result = await this.userRepository
+            .createQueryBuilder()
+            .update(UserEntity)
+            .set({
+                passwordResetTokenHash: resetTokenHash,
+                passwordResetExpiresAt: expiryDate,
+                passwordResetLastSentAt: now,
+            })
+            .where('id = :userId', {
+                userId: user.id,
+            })
+            .andWhere('is_active = TRUE')
+            .andWhere(
+                `(
+                password_reset_last_sent_at IS NULL
+                OR password_reset_last_sent_at <= :cooldownDate
+            )`,
                 {
-                    $set: {
-                        passwordResetTokenHash: resetTokenHash,
-                        passwordResetExpiresAt: expiryDate,
-                        passwordResetLastSentAt: now,
-                    },
-                },
-                {
-                    returnDocument: 'after',
-                    projection: { _id: 1 },
+                    cooldownDate,
                 },
             )
-            .exec();
+            .returning(['id'])
+            .execute();
 
-        if (!updatedUser) {
-            // A recent reset request may already exist.
+        // If no row was updated, the user may be
+        // inside the password-reset cooldown.
+        if (result.affected !== 1) {
             return response;
         }
+
+        // ========================================
+        // 4. Send password-reset email
+        // ========================================
 
         try {
             await this.mailService.sendPasswordResetEmail(email, resetToken);
@@ -459,27 +446,29 @@ export class AuthService {
                 error instanceof Error ? error.stack : undefined,
             );
 
-            // Clear this token if the SMTP operation fails.
-            // Match the hash to avoid clearing a newer token.
+            // ====================================
+            // 5. Clear failed token conditionally
+            // ====================================
+
             try {
-                await this.userModel
-                    .updateOne(
-                        {
-                            _id: user._id,
-                            passwordResetTokenHash: resetTokenHash,
-                        },
-                        {
-                            $unset: {
-                                passwordResetTokenHash: '',
-                                passwordResetExpiresAt: '',
-                                passwordResetLastSentAt: '',
-                            },
-                        },
-                    )
-                    .exec();
+                await this.userRepository
+                    .createQueryBuilder()
+                    .update(UserEntity)
+                    .set({
+                        passwordResetTokenHash: null,
+                        passwordResetExpiresAt: null,
+                        passwordResetLastSentAt: null,
+                    })
+                    .where('id = :userId', {
+                        userId: user.id,
+                    })
+                    .andWhere('password_reset_token_hash = :hash', {
+                        hash: resetTokenHash,
+                    })
+                    .execute();
             } catch (cleanupError) {
                 this.logger.error(
-                    'Could not clear failed password reset request',
+                    'Failed to clear password-reset token',
                     cleanupError instanceof Error ? cleanupError.stack : undefined,
                 );
             }
@@ -509,75 +498,51 @@ export class AuthService {
             type: argon2.argon2id,
         });
 
-        // Atomically verify the reset token and update
-        // the password, preventing token reuse.
-        const user = await this.userModel
-            .findOneAndUpdate(
-                {
-                    passwordResetTokenHash: resetTokenHash,
+        // Atomically verify the reset token and update the password, preventing token reuse.
+        const result = await this.userRepository
+            .createQueryBuilder()
+            .update(UserEntity)
+            .set({
+                passwordHash,
+                passwordResetTokenHash: null,
+                passwordResetExpiresAt: null,
+                passwordResetLastSentAt: null,
 
-                    passwordResetExpiresAt: {
-                        $gt: new Date(),
-                    },
+                tokenVersion: () => '"token_version" + 1',
+            })
+            .where('password_reset_token_hash = :hash', {
+                hash: resetTokenHash,
+            })
+            .andWhere('password_reset_expires_at > NOW()')
+            .andWhere('is_active = TRUE')
+            .returning(['id', 'email'])
+            .execute();
 
-                    isActive: true,
-                },
-                {
-                    $set: {
-                        passwordHash,
-                    },
-
-                    $unset: {
-                        passwordResetTokenHash: '',
-                        passwordResetExpiresAt: '',
-                        passwordResetLastSentAt: '',
-                    },
-
-                    // Invalidate previously issued JWTs.
-                    $inc: {
-                        tokenVersion: 1,
-                    },
-                },
-                {
-                    returnDocument: 'after',
-                    projection: {
-                        _id: 1,
-                        email: 1,
-                    },
-                },
-            )
-            .exec();
-
-        if (!user) {
+        if (result.affected !== 1) {
             throw new BadRequestException('Invalid or expired password reset token');
         }
 
-        // Revoke every existing refresh session.
+        const updatedUser = result.raw[0] as {
+            id: string;
+            email: string;
+        };
+
+        // Revoke existing refresh sessions.
         try {
-            await this.sessionModel
-                .updateMany(
-                    {
-                        userId: user._id,
-                        revokedAt: null,
-                    },
-                    {
-                        $set: {
-                            revokedAt: new Date(),
-                        },
-                    },
-                )
-                .exec();
+            await this.sessionRepository.update(
+                { userId: updatedUser.id, revokedAt: IsNull() },
+                { revokedAt: new Date() },
+            );
         } catch (error) {
-            // JWTs are already invalidated by tokenVersion.
             this.logger.error(
-                'Failed to mark old sessions as revoked',
+                'Password changed, but session revocation update failed',
                 error instanceof Error ? error.stack : undefined,
             );
         }
 
         // Notify the user that their password changed.
         try {
-            await this.mailService.sendPasswordChangedEmail(user.email);
+            await this.mailService.sendPasswordChangedEmail(updatedUser.email);
         } catch (error) {
             this.logger.error(
                 'Password change notification could not be sent',

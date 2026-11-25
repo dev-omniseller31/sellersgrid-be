@@ -1,6 +1,8 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import { randomUUID } from 'node:crypto';
+import { isUUID } from 'class-validator';
 import { UsersService } from '../users/users.service';
 import { CreateOrganizationDto } from './dto/create-organization.dto';
 import { InviteMemberDto } from './dto/invite-member.dto';
@@ -23,18 +25,18 @@ export class OrganizationsService {
     });
     try {
       await this.members.create({
-        organizationId: organization._id,
+        organizationId: organization.id,
         userId: ownerUserId,
         role: OrganizationRole.OWNER,
         status: MembershipStatus.ACTIVE,
       });
     } catch (error) {
       // Compensating delete for local standalone MongoDB; use a transaction on a replica set.
-      await this.organizations.deleteOne({ _id: organization._id });
+      await this.organizations.deleteOne({ _id: organization.id });
       throw error;
     }
     return {
-      id: organization._id.toString(),
+      id: organization.id.toString(),
       name: organization.name,
       type: organization.type,
       role: OrganizationRole.OWNER,
@@ -57,7 +59,7 @@ export class OrganizationsService {
   }
 
   async invite(organizationId: string, dto: InviteMemberDto, actingUserId: string) {
-    if (!Types.ObjectId.isValid(organizationId)) throw new BadRequestException('Invalid organization');
+    if (!isUUID(organizationId)) throw new BadRequestException('Invalid organization');
     const organization = await this.organizations.findById(organizationId).exec();
     if (!organization?.isActive) throw new NotFoundException('Organization not found');
 
@@ -70,13 +72,13 @@ export class OrganizationsService {
     if (!invitedUser || !invitedUser.isActive) {
       throw new NotFoundException('The invited user must first register an active account');
     }
-    if (invitedUser._id.toString() === actingUserId) {
+    if (invitedUser.id.toString() === actingUserId) {
       throw new BadRequestException('Cannot invite your own account');
     }
 
-    let managerId: Types.ObjectId | undefined;
+    let managerId: string = randomUUID();
     if (dto.role === OrganizationRole.EXECUTIVE) {
-      if (!dto.reportsToMembershipId || !Types.ObjectId.isValid(dto.reportsToMembershipId)) {
+      if (!dto.reportsToMembershipId || !isUUID(dto.reportsToMembershipId)) {
         throw new BadRequestException('Executive requires reportsToMembershipId');
       }
       const manager = await this.members.findOne({
@@ -86,28 +88,28 @@ export class OrganizationsService {
         status: MembershipStatus.ACTIVE,
       }).exec();
       if (!manager) throw new BadRequestException('Reporting manager not found in organization');
-      managerId = manager._id;
+      managerId = manager.id;
     } else if (dto.reportsToMembershipId) {
       throw new BadRequestException('reportsToMembershipId is only for executives');
     }
 
     try {
       const membership = await this.members.create({
-        organizationId: organization._id,
-        userId: invitedUser._id,
+        organizationId: organization.id,
+        userId: invitedUser.id,
         role: dto.role,
         status: MembershipStatus.INVITED,
         reportsToMembershipId: managerId ?? null,
       });
       return {
-        id: membership._id.toString(),
+        id: membership.id.toString(),
         organizationId,
-        userId: invitedUser._id.toString(),
+        userId: invitedUser.id.toString(),
         role: membership.role,
         status: membership.status,
       };
     } catch (error) {
-      if ((error as { code?: number }).code === 11000) {
+      if ((error as { code?: string }).code === '23505') {
         throw new ConflictException('User already has a membership in this organization');
       }
       throw error;
@@ -115,7 +117,7 @@ export class OrganizationsService {
   }
 
   async accept(organizationId: string, userId: string) {
-    if (!Types.ObjectId.isValid(organizationId)) throw new BadRequestException('Invalid organization');
+    if (!isUUID(organizationId)) throw new BadRequestException('Invalid organization');
     const membership = await this.members.findOneAndUpdate(
       {
         organizationId,
@@ -134,6 +136,6 @@ export class OrganizationsService {
     const organization = await this.organizations.findById(organizationId)
       .select('name type isVerified').exec();
     if (!organization) throw new NotFoundException('Organization not found');
-    return { id: organization._id.toString(), name: organization.name, type: organization.type };
+    return { id: organization.id.toString(), name: organization.name, type: organization.type };
   }
 }

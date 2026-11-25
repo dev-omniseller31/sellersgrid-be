@@ -1,4 +1,3 @@
-
 import { NestFactory } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
 import { ValidationPipe } from '@nestjs/common';
@@ -54,8 +53,8 @@ async function bootstrap(): Promise<void> {
   // Swagger documentation in non-production environments
   if (!isProduction) {
     const swaggerConfig = new DocumentBuilder()
-      .setTitle('Ecom Seller API')
-      .setDescription('E-commerce Marketplace Seller Analytics API')
+      .setTitle('SellersGrid API')
+      .setDescription('SellersGrid Multi-Marketplace Seller Management and Analytics API')
       .setVersion('1.0')
       .addBearerAuth()
       .build();
@@ -67,7 +66,7 @@ async function bootstrap(): Promise<void> {
 
   await app.listen(port);
 
-  console.log(`Ecom Seller API running at http://localhost:${port}/api/v1`);
+  console.log(`SellersGrid API running at http://localhost:${port}/api/v1`);
 }
 
 void bootstrap();

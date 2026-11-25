@@ -1,14 +1,14 @@
-
 import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { MongooseModule } from '@nestjs/mongoose';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import type { TypeOrmModuleOptions } from '@nestjs/typeorm';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { checkServerIdentity } from 'node:tls';
 import { z } from 'zod';
 
-import {
-  ThrottlerGuard,
-  ThrottlerModule,
-} from '@nestjs/throttler';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
@@ -34,32 +34,67 @@ import { MailModule } from './modules/mail/mail.module';
       envFilePath: ['.env.local', '.env'],
 
       validationSchema: z.object({
-        NODE_ENV: z
-          .enum(['development', 'test', 'production'])
-          .default('development'),
-
-        PORT: z.coerce
-          .number()
-          .int()
-          .min(1)
-          .max(65535)
-          .default(3000),
-
-        MONGODB_URI: z.string().min(1),
-        CORS_ORIGINS: z.string().default('http://localhost:5173',),
+        NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+        PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+        DB_HOST: z.string().min(1),
+        DB_PORT: z.coerce.number().int().min(1).max(65535),
+        DB_USERNAME: z.string().min(1),
+        DB_PASSWORD: z.string().min(1),
+        DB_NAME: z.string().min(1),
+        DB_SSL: z.enum(['true', 'false']),
+        DB_SSL_CA_PATH: z.string().min(1),
+        DB_TLS_SERVER_NAME: z.string().min(1),
+        CORS_ORIGINS: z.string().default('http://localhost:5173'),
         JWT_ACCESS_SECRET: z.string().min(32),
         JWT_REFRESH_SECRET: z.string().min(32),
       }),
     }),
 
-    MongooseModule.forRootAsync({
+    TypeOrmModule.forRootAsync({
       inject: [ConfigService],
 
-      useFactory: (configService: ConfigService) => ({
-        uri: configService.getOrThrow<string>(
-          'MONGODB_URI',
-        ),
-      }),
+      useFactory: (configService: ConfigService): TypeOrmModuleOptions => {
+        const useSSL = configService.get<string>('DB_SSL') === 'true';
+        const rdsServerName = configService.getOrThrow<string>('DB_TLS_SERVER_NAME');
+
+        return {
+          type: 'postgres',
+          host: configService.getOrThrow<string>('DB_HOST'),
+          port: configService.getOrThrow<number>('DB_PORT'),
+          username: configService.getOrThrow<string>('DB_USERNAME'),
+          password: configService.getOrThrow<string>('DB_PASSWORD'),
+          database: configService.getOrThrow<string>('DB_NAME'),
+          autoLoadEntities: true,
+
+          // Use migrations instead of automatic schema changes.
+          synchronize: false,
+          migrationsRun: false,
+
+          ssl: useSSL
+            ? {
+              ca: readFileSync(
+                resolve(configService.getOrThrow<string>('DB_SSL_CA_PATH')),
+                'utf8',
+              ),
+              rejectUnauthorized: true,
+
+              // Verify the real RDS hostname, even when connecting via localhost tunnel.
+              checkServerIdentity: (_host, cert) => checkServerIdentity(rdsServerName, cert),
+            }
+            : false,
+
+          extra: {
+            max: 5,
+            connectionTimeoutMillis: 10000,
+            idleTimeoutMillis: 30000,
+          },
+
+          retryAttempts: 3,
+          retryDelay: 3000,
+
+          logging: ['error', 'warn'],
+        };
+      },
     }),
 
     ThrottlerModule.forRoot([
@@ -84,11 +119,12 @@ import { MailModule } from './modules/mail/mail.module';
 
   controllers: [AppController],
 
-  providers: [AppService,
+  providers: [
+    AppService,
     {
-    provide: APP_GUARD,
-    useClass: ThrottlerGuard,
-  },
+      provide: APP_GUARD,
+      useClass: ThrottlerGuard,
+    },
   ],
 })
 export class AppModule { }

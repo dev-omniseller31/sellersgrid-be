@@ -1,44 +1,34 @@
+
+import { APP_GUARD } from "@nestjs/core";
 import { Module } from "@nestjs/common";
-import { RefreshSession, RefreshSessionSchema } from "./schemas/refresh-session.schema";
-import { MongooseModule } from "@nestjs/mongoose";
 import { JwtModule } from "@nestjs/jwt";
 import { PassportModule } from "@nestjs/passport";
+import { TypeOrmModule } from "@nestjs/typeorm";
 import { AuthService } from "./auth.service";
 import { AuthController } from "./auth.controller";
 import { JwtStrategy } from "./jwt.strategy";
-import { APP_GUARD } from "@nestjs/core";
 import { JwtAuthGuard } from "./guards/jwt-auth.guard";
 import { PlatformRolesGuard } from "./guards/platform-roles.guard";
 import { UsersModule } from "../users/users.module";
-import { MailService } from '../mail/mail.service';
-
-import {
-    User,
-    UserSchema,
-} from '../users/schemas/user.schema';
-
+import { UserEntity } from '../users/entities/user.entity';
+import { RefreshSessionEntity } from "./entities/refresh-session.entity";
+import { MailModule } from "../mail/mail.module";
 
 @Module({
     imports: [
         UsersModule,
+        MailModule,
         PassportModule,
         JwtModule.register({}),
-        MongooseModule.forFeature([
-            {
-                name: RefreshSession.name,
-                schema: RefreshSessionSchema,
-            },
-            {
-                name: User.name,
-                schema: UserSchema,
-            },
+        TypeOrmModule.forFeature([
+            UserEntity,
+            RefreshSessionEntity,
         ]),
     ],
     controllers: [AuthController],
     providers: [
         AuthService,
         JwtStrategy,
-        MailService,
         {
             provide: APP_GUARD,
             useClass: JwtAuthGuard,
