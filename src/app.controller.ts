@@ -12,15 +12,13 @@ export class AppController {
     return this.appService.getHello();
   }
 
-  
-
-@Public()
-@Get('health')
-getHealth() {
-  return {
-    status: 'ok',
-    service: 'ecom-seller-backend',
-    timestamp: new Date().toISOString(),
-  };
-}
+  @Public()
+  @Get('health')
+  getHealth() {
+    return {
+      status: 'ok',
+      service: 'ecom-seller-backend',
+      timestamp: new Date().toISOString(),
+    };
+  }
 }

@@ -3,13 +3,13 @@ import { IsEnum, IsString, MaxLength, MinLength } from 'class-validator';
 import { OrganizationType } from '../../../common/enums/roles.enum';
 
 export class CreateOrganizationDto {
+  @ApiProperty({ example: 'Demo Seller Shop' })
   @IsString()
   @MinLength(2)
   @MaxLength(120)
-  @ApiProperty({ example: 'Demo Seller Shop' })
   name: string;
 
-  @IsEnum(OrganizationType)
   @ApiProperty({ enum: OrganizationType, example: OrganizationType.SELLER })
+  @IsEnum(OrganizationType)
   type: OrganizationType;
 }
