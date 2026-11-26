@@ -13,12 +13,29 @@ import { RefreshSessionEntity } from '../modules/auth/entities/refresh-session.e
 config({ path: '.env.local' });
 config({ path: '.env' });
 
+type RdsSslOptions = {
+    ca: string;
+    rejectUnauthorized: boolean;
+    servername: string;
+};
+
 const useSSL = process.env.DB_SSL === 'true';
+let sslOptions: RdsSslOptions | false = false;
+
+if (useSSL) {
+    const certificatePath = resolve(process.env.DB_SSL_CA_PATH!);
+
+    sslOptions = {
+        ca: readFileSync(certificatePath, 'utf8'),
+        rejectUnauthorized: true,
+        servername: process.env.DB_TLS_SERVER_NAME!,
+    };
+}
 
 export default new DataSource({
     type: 'postgres',
-    host: process.env.DB_HOST || '127.0.0.1',
-    port: Number(process.env.DB_PORT || 15432),
+    host: process.env.DB_HOST,  // || '127.0.0.1',
+    port: Number(process.env.DB_PORT ?? 5432),
     username: process.env.DB_USERNAME,
     password: process.env.DB_PASSWORD,
     database: process.env.DB_NAME,
@@ -30,19 +47,9 @@ export default new DataSource({
     ],
 
     migrations: [__dirname + '/migrations/*{.ts,.js}'],
-    migrationsTableName: 'schema_migrations',
     synchronize: false,
     migrationsRun: false,
 
-    ssl: useSSL
-        ? {
-            ca: readFileSync(
-                resolve(process.env.DB_SSL_CA_PATH || 'certs/ap-south-1-bundle.pem'),
-                'utf8',
-            ),
-
-            rejectUnauthorized: true,
-            checkServerIdentity: (_host: string, cert: Parameters<typeof checkServerIdentity>[1]) => checkServerIdentity(process.env.DB_TLS_SERVER_NAME!, cert),
-        } as any
-        : false,
+    ssl: sslOptions,
+    logging: ['error', 'warn'],
 });

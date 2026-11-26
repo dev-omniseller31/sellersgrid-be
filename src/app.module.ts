@@ -5,7 +5,6 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import type { TypeOrmModuleOptions } from '@nestjs/typeorm';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { checkServerIdentity } from 'node:tls';
 import { z } from 'zod';
 
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
@@ -25,6 +24,13 @@ import { OrganizationsModule } from './modules/organizations/organizations.modul
 import { AuthController } from './modules/auth/auth.controller';
 import { AuthService } from './modules/auth/auth.service';
 import { MailModule } from './modules/mail/mail.module';
+
+
+type RdsSslOptions = {
+  ca: string;
+  rejectUnauthorized: boolean;
+  servername: string;
+};
 
 @Module({
   imports: [
@@ -57,6 +63,26 @@ import { MailModule } from './modules/mail/mail.module';
         const useSSL = configService.get<string>('DB_SSL') === 'true';
         const rdsServerName = configService.getOrThrow<string>('DB_TLS_SERVER_NAME');
 
+        // ============================================
+        // PostgreSQL SSL Configuration
+        // ============================================
+
+        let sslOptions: RdsSslOptions | false = false;
+
+        if (useSSL) {
+          const certificatePath = resolve(configService.getOrThrow<string>('DB_SSL_CA_PATH'));
+
+          sslOptions = {
+            ca: readFileSync(certificatePath, 'utf8'),
+            rejectUnauthorized: true,
+            servername: rdsServerName, // AWS RDS endpoint for certificate verification.
+          };
+        }
+
+        // ============================================
+        // PostgreSQL Connection Configuration
+        // ============================================
+
         return {
           type: 'postgres',
           host: configService.getOrThrow<string>('DB_HOST'),
@@ -65,23 +91,9 @@ import { MailModule } from './modules/mail/mail.module';
           password: configService.getOrThrow<string>('DB_PASSWORD'),
           database: configService.getOrThrow<string>('DB_NAME'),
           autoLoadEntities: true,
-
-          // Use migrations instead of automatic schema changes.
           synchronize: false,
           migrationsRun: false,
-
-          ssl: useSSL
-            ? {
-              ca: readFileSync(
-                resolve(configService.getOrThrow<string>('DB_SSL_CA_PATH')),
-                'utf8',
-              ),
-              rejectUnauthorized: true,
-
-              // Verify the real RDS hostname, even when connecting via localhost tunnel.
-              checkServerIdentity: (_host, cert) => checkServerIdentity(rdsServerName, cert),
-            }
-            : false,
+          ssl: sslOptions,
 
           extra: {
             max: 5,
@@ -91,7 +103,6 @@ import { MailModule } from './modules/mail/mail.module';
 
           retryAttempts: 3,
           retryDelay: 3000,
-
           logging: ['error', 'warn'],
         };
       },

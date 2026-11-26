@@ -37,7 +37,6 @@ const ACCESS_TOKEN_TTL = '15m' as const;
 const REFRESH_TOKEN_TTL = '7d' as const;
 
 const ACCESS_TOKEN_SECONDS = 15 * 60;
-
 const REFRESH_TOKEN_MS = 7 * 24 * 60 * 60 * 1000;
 
 const JWT_ISSUER = 'ecom-seller-api';
