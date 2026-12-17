@@ -49,7 +49,11 @@ export class UsersService {
             passwordHash: input.passwordHash,
             platformRole: PlatformRole.USER,
             isActive: true,
+
+            // New accounts must complete OTP verification.
             emailVerified: false,
+            emailVerificationRequired: true,
+            emailVerifiedAt: null,
             tokenVersion: 0,
         });
 

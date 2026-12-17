@@ -12,23 +12,29 @@ import { PlatformRolesGuard } from "./guards/platform-roles.guard";
 import { UsersModule } from "../users/users.module";
 import { UserEntity } from '../users/entities/user.entity';
 import { RefreshSessionEntity } from "./entities/refresh-session.entity";
+import { EmailVerificationEntity } from './entities/email-verification.entity';
+import { EmailVerificationService } from './services/email-verification.service';
 import { MailModule } from "../mail/mail.module";
 
 @Module({
     imports: [
         UsersModule,
         MailModule,
-        PassportModule,
+        PassportModule.register({
+            defaultStrategy: 'jwt',
+        }),
         JwtModule.register({}),
         TypeOrmModule.forFeature([
             UserEntity,
             RefreshSessionEntity,
+            EmailVerificationEntity,
         ]),
     ],
     controllers: [AuthController],
     providers: [
         AuthService,
         JwtStrategy,
+        EmailVerificationService,
         {
             provide: APP_GUARD,
             useClass: JwtAuthGuard,
@@ -38,6 +44,6 @@ import { MailModule } from "../mail/mail.module";
             useClass: PlatformRolesGuard,
         },
     ],
-    exports: [AuthService],
+    exports: [AuthService, EmailVerificationService,],
 })
 export class AuthModule { }
