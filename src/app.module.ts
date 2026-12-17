@@ -53,6 +53,7 @@ type RdsSslOptions = {
         CORS_ORIGINS: z.string().default('http://localhost:5173'),
         JWT_ACCESS_SECRET: z.string().min(32),
         JWT_REFRESH_SECRET: z.string().min(32),
+        TERMS_VERSION: z.string().min(1),
       }),
     }),
 

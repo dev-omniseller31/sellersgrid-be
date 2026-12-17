@@ -36,6 +36,22 @@ export class UserEntity {
     email: string;
 
     @Column({
+        name: 'phone_e164',
+        type: 'varchar',
+        length: 16,
+        nullable: true,
+    })
+    phoneE164: string | null;
+
+    @Column({
+        name: 'registration_business_name',
+        type: 'varchar',
+        length: 120,
+        nullable: true,
+    })
+    registrationBusinessName: string | null;
+
+    @Column({
         name: 'password_hash',
         type: 'text',
         select: false,
@@ -82,6 +98,25 @@ export class UserEntity {
         nullable: true,
     })
     emailVerifiedAt: Date | null;
+
+    // ==========================================
+    // Terms and Privacy Consent
+    // ==========================================
+
+    @Column({
+        name: 'terms_accepted_at',
+        type: 'timestamptz',
+        nullable: true,
+    })
+    termsAcceptedAt: Date | null;
+
+    @Column({
+        name: 'terms_version',
+        type: 'varchar',
+        length: 32,
+        nullable: true,
+    })
+    termsVersion: string | null;
 
 
     @Column({

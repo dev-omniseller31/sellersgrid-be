@@ -8,6 +8,7 @@ import { checkServerIdentity } from 'node:tls';
 
 import { UserEntity } from '../modules/users/entities/user.entity';
 import { RefreshSessionEntity } from '../modules/auth/entities/refresh-session.entity';
+import { EmailVerificationEntity } from '../modules/auth/entities/email-verification.entity';
 
 // Load local overrides first.
 config({ path: '.env.local' });
@@ -43,6 +44,7 @@ export default new DataSource({
     entities: [
         UserEntity,
         RefreshSessionEntity,
+        EmailVerificationEntity,
         // Add OrganizationEntity and MembershipEntity after creating those PostgreSQL entity classes.
     ],
 
