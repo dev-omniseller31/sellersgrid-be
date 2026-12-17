@@ -5,6 +5,9 @@ import {
     BadRequestException,
     Logger,
     ForbiddenException,
+    HttpException,
+    HttpStatus,
+    ServiceUnavailableException,
 } from '@nestjs/common';
 
 import { randomBytes } from 'node:crypto';
@@ -84,38 +87,28 @@ export class AuthService {
         private readonly sessionRepository: Repository<RefreshSessionEntity>,
     ) { }
 
-    private resolveRegistrationName(dto: RegisterDto): {
+    private resolveRegistrationName(fullName: string | undefined): {
         firstName: string;
         lastName: string;
     } {
-        // New registration screen: fullName
-        const fullName = dto.fullName?.trim();
+        const normalizedName = fullName?.trim() ?? '';
 
-        if (fullName) {
-            const nameParts = fullName.split(/\s+/);
+        const nameParts = normalizedName.split(/\s+/);
 
-            if (nameParts.length < 2) {
-                throw new BadRequestException('Please enter your first and last name');
-            }
-
-            return {
-                firstName: nameParts[0],
-                lastName: nameParts.slice(1).join(' '),
-            };
+        if (nameParts.length < 2 || !nameParts[0]) {
+            throw new BadRequestException('Please enter your first and last name');
         }
 
-        // Legacy registration: firstName + lastName
-        const firstName = dto.firstName?.trim();
-        const lastName = dto.lastName?.trim();
+        const firstName = nameParts[0];
+        const lastName = nameParts.slice(1).join(' ');
 
-        if (!firstName || !lastName) {
-            throw new BadRequestException('First name and last name are required');
+        if (firstName.length > 80 || lastName.length > 80) {
+            throw new BadRequestException(
+                'First name or last name exceeds 80 characters',
+            );
         }
 
-        return {
-            firstName,
-            lastName,
-        };
+        return { firstName, lastName };
     }
 
     // ================================================
@@ -123,81 +116,122 @@ export class AuthService {
     // ================================================
 
     async register(dto: RegisterDto) {
+        // ============================================
+        // 1. Normalize registration inputs
+        // ============================================
+
         const email = dto.email.trim().toLowerCase();
 
-        // Check for duplicate user.
+        const { firstName, lastName } = this.resolveRegistrationName(dto.fullName);
+
+        // ============================================
+        // 2. Check duplicate email
+        // ============================================
+
         const existingUser = await this.usersService.findByEmail(email);
 
         if (existingUser) {
             throw new ConflictException('Email address is already registered');
         }
 
-        // Hash the plain-text password.
+        // ============================================
+        // 3. Hash password
+        // ============================================
+
         const passwordHash = await argon2.hash(dto.password, {
             type: argon2.argon2id,
         });
 
-        try {
-            const { firstName, lastName } = this.resolveRegistrationName(dto);
+        // ============================================
+        // 4. Create PostgreSQL user
+        // ============================================
 
-            const user = await this.usersService.create({
+        let user: UserEntity;
+
+        try {
+            user = await this.usersService.create({
                 firstName,
                 lastName,
                 email,
                 passwordHash,
+                businessName: dto.businessName ?? '',
+                mobileE164: dto.mobileE164 ?? '',
+                termsAcceptedAt: new Date(),
+                termsVersion: this.configService.getOrThrow<string>('TERMS_VERSION'),
             });
-
-            const verification = await this.emailVerificationService.issueForUser(user);
-
-            return {
-                message: 'Account created. Verify your email to continue.',
-
-                user: {
-                    id: user.id,
-                    firstName: user.firstName,
-                    lastName: user.lastName,
-                    email: user.email,
-                    platformRole: user.platformRole,
-                    emailVerified: user.emailVerified,
-                },
-
-                requiresEmailVerification: true,
-                verificationTicket: verification.verificationTicket,
-                expiresInSeconds: verification.expiresInSeconds,
-                resendAfterSeconds: verification.resendAfterSeconds,
-            };
-
-            // Never return passwordHash.
-            return {
-                message: 'User registered successfully',
-                user: {
-                    id: user.id.toString(),
-                    firstName: user.firstName,
-                    lastName: user.lastName,
-                    email: user.email,
-                    platformRole: user.platformRole,
-                    emailVerified: user.emailVerified,
-                },
-            };
         } catch (error) {
             const databaseError = error as {
                 code?: string;
                 driverError?: {
                     code?: string;
-                    constraint?: string;
                 };
             };
 
             const errorCode = databaseError.driverError?.code ?? databaseError.code;
 
             if (errorCode === '23505') {
-                throw new ConflictException(
-                    'A record with this unique value already exists',
-                );
+                throw new ConflictException('Email address is already registered');
             }
+
+            this.logger.error(
+                'SellersGrid registration database operation failed',
+                error instanceof Error ? error.stack : undefined,
+            );
 
             throw error;
         }
+
+        // ============================================
+        // 5. Generate and send email OTP
+        // ============================================
+
+        let verification: {
+            verificationTicket: string;
+            expiresInSeconds: number;
+            resendAfterSeconds: number;
+        };
+
+        try {
+            verification = await this.emailVerificationService.issueForUser(user);
+        } catch (error) {
+            this.logger.error(
+                `Email verification setup failed for user ${user.id}`,
+                error instanceof Error ? error.stack : undefined,
+            );
+
+            // Keep intentional HTTP errors intact.
+            if (error instanceof HttpException) {
+                throw error;
+            }
+
+            throw new ServiceUnavailableException({
+                message: 'Account created, but the verification email could not be completed.',
+                code: 'EMAIL_VERIFICATION_UNAVAILABLE',
+            });
+        }
+
+        // ============================================
+        // 6. Return registration response
+        // ============================================
+
+        return {
+            message: 'Account created. Verify your email to continue.',
+            requiresEmailVerification: true,
+
+            user: {
+                id: user.id,
+                fullName: `${user.firstName} ${user.lastName}`,
+                businessName: user.registrationBusinessName,
+                email: user.email,
+                mobileE164: user.phoneE164,
+                platformRole: user.platformRole,
+                emailVerified: user.emailVerified,
+            },
+
+            verificationTicket: verification.verificationTicket,
+            expiresInSeconds: verification.expiresInSeconds,
+            resendAfterSeconds: verification.resendAfterSeconds,
+        };
     }
 
     // ================================================

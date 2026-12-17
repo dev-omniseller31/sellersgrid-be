@@ -1,7 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 import {
-  Equals, IsEmail, IsOptional, IsString, Matches, MaxLength,
-  MinLength, ValidateIf,
+  Equals, IsDefined, IsEmail, IsOptional, IsString, Matches, MaxLength,
+  MinLength,
 } from 'class-validator';
 
 /** Supports the legacy firstName/lastName contract and the new fullName UI. */
@@ -10,26 +11,32 @@ export class RegisterDto {
   @IsOptional() @IsString() @MinLength(2) @MaxLength(160)
   fullName?: string;
 
-  @ApiPropertyOptional({ example: 'Abhay' })
-  @ValidateIf(o => !o.fullName)
-  @IsString() @MinLength(2) @MaxLength(80)
-  firstName?: string;
+  // @ApiPropertyOptional({ example: 'Abhay' })
+  // @ValidateIf(o => !o.fullName)
+  // @IsString() @MinLength(2) @MaxLength(80)
+  // firstName?: string;
 
-  @ApiPropertyOptional({ example: 'Sharma' })
-  @ValidateIf(o => !o.fullName)
-  @IsString() @MinLength(2) @MaxLength(80)
-  lastName?: string;
+  // @ApiPropertyOptional({ example: 'Sharma' })
+  // @ValidateIf(o => !o.fullName)
+  // @IsString() @MinLength(2) @MaxLength(80)
+  // lastName?: string;
 
   @ApiPropertyOptional({ example: 'ABC Retail Pvt Ltd' })
   @IsOptional() @IsString() @MinLength(2) @MaxLength(120)
   businessName?: string;
 
-  @ApiProperty({ example: 'abhay@abcretail.in' })
-  @IsEmail() @MaxLength(254)
+  @ApiProperty({ example: 'dmsaketk@gmail.com' })
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value,
+  )
+  @IsEmail() 
+  @MaxLength(254)
   email!: string;
 
-  @ApiPropertyOptional({ example: '+919876543210', description: 'E.164 format' })
-  @IsOptional() @Matches(/^\+[1-9]\d{7,14}$/, {message: 'mobileE164 must be in E.164 format, e.g. +919876543210'})
+  @ApiProperty({ example: '+919876543210', description: 'E.164 format' })
+  // @IsOptional() 
+  @IsString()
+  @Matches(/^\+[1-9]\d{7,14}$/, {message: 'Mobile number must be in E.164 format, e.g. +919876543210'})
   mobileE164?: string;
 
   @ApiProperty({ example: 'ExampleLongPassword!42' })
@@ -43,8 +50,8 @@ export class RegisterDto {
   password!: string;
 
   /** Transitional compatibility: require consent for the redesigned signup payload. */
-  @ApiPropertyOptional({ example: true, description: 'Required for redesigned signup flow' })
-  @ValidateIf(o => Boolean(o.fullName || o.businessName || o.mobileE164))
+  @ApiProperty({ example: true, description: 'Must accept the Terms of Service and Privacy Policy' })
+  @IsDefined()
   @Equals(true, {message: 'You must accept the Terms of Service and Privacy Policy'})
   termsAccepted?: boolean;
 }
