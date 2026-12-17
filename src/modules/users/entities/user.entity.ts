@@ -65,6 +65,25 @@ export class UserEntity {
     })
     emailVerified: boolean;
 
+    // --------------------------------------------
+    // Email Verification
+    // --------------------------------------------
+
+    @Column({
+        name: 'email_verification_required',
+        type: 'boolean',
+        default: false,
+    })
+    emailVerificationRequired: boolean;
+
+    @Column({
+        name: 'email_verified_at',
+        type: 'timestamptz',
+        nullable: true,
+    })
+    emailVerifiedAt: Date | null;
+
+
     @Column({
         name: 'token_version',
         type: 'integer',

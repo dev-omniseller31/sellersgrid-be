@@ -4,6 +4,7 @@ import {
     UnauthorizedException,
     BadRequestException,
     Logger,
+    ForbiddenException,
 } from '@nestjs/common';
 
 import { randomBytes } from 'node:crypto';
@@ -28,6 +29,8 @@ import { MailService } from '../mail/mail.service';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { RefreshSessionEntity } from './entities/refresh-session.entity';
+import { EmailVerificationService } from './services/email-verification.service';
+import { VerifyEmailDto } from './dto/verify-email.dto';
 
 // --------------------------------------------------
 // JWT Configuration
@@ -71,6 +74,7 @@ export class AuthService {
         private readonly jwtService: JwtService,
         private readonly configService: ConfigService,
         private readonly mailService: MailService,
+        private readonly emailVerificationService: EmailVerificationService,
 
         // Refresh Session PostgreSQL Entity
         @InjectRepository(UserEntity)
@@ -79,6 +83,40 @@ export class AuthService {
         @InjectRepository(RefreshSessionEntity)
         private readonly sessionRepository: Repository<RefreshSessionEntity>,
     ) { }
+
+    private resolveRegistrationName(dto: RegisterDto): {
+        firstName: string;
+        lastName: string;
+    } {
+        // New registration screen: fullName
+        const fullName = dto.fullName?.trim();
+
+        if (fullName) {
+            const nameParts = fullName.split(/\s+/);
+
+            if (nameParts.length < 2) {
+                throw new BadRequestException('Please enter your first and last name');
+            }
+
+            return {
+                firstName: nameParts[0],
+                lastName: nameParts.slice(1).join(' '),
+            };
+        }
+
+        // Legacy registration: firstName + lastName
+        const firstName = dto.firstName?.trim();
+        const lastName = dto.lastName?.trim();
+
+        if (!firstName || !lastName) {
+            throw new BadRequestException('First name and last name are required');
+        }
+
+        return {
+            firstName,
+            lastName,
+        };
+    }
 
     // ================================================
     // 1. REGISTER
@@ -100,12 +138,34 @@ export class AuthService {
         });
 
         try {
+            const { firstName, lastName } = this.resolveRegistrationName(dto);
+
             const user = await this.usersService.create({
-                firstName: dto.firstName,
-                lastName: dto.lastName,
+                firstName,
+                lastName,
                 email,
                 passwordHash,
             });
+
+            const verification = await this.emailVerificationService.issueForUser(user);
+
+            return {
+                message: 'Account created. Verify your email to continue.',
+
+                user: {
+                    id: user.id,
+                    firstName: user.firstName,
+                    lastName: user.lastName,
+                    email: user.email,
+                    platformRole: user.platformRole,
+                    emailVerified: user.emailVerified,
+                },
+
+                requiresEmailVerification: true,
+                verificationTicket: verification.verificationTicket,
+                expiresInSeconds: verification.expiresInSeconds,
+                resendAfterSeconds: verification.resendAfterSeconds,
+            };
 
             // Never return passwordHash.
             return {
@@ -131,7 +191,9 @@ export class AuthService {
             const errorCode = databaseError.driverError?.code ?? databaseError.code;
 
             if (errorCode === '23505') {
-                throw new ConflictException('A record with this unique value already exists');
+                throw new ConflictException(
+                    'A record with this unique value already exists',
+                );
             }
 
             throw error;
@@ -159,6 +221,13 @@ export class AuthService {
 
         if (!isPasswordValid) {
             throw new UnauthorizedException('Invalid email or password');
+        }
+
+        if (user.emailVerificationRequired && !user.emailVerified) {
+            throw new ForbiddenException({
+                message: 'Please verify your email address before signing in',
+                code: 'EMAIL_VERIFICATION_REQUIRED',
+            });
         }
 
         const userId = user.id;
@@ -551,6 +620,60 @@ export class AuthService {
 
         return {
             message: 'Password reset successfully. Please log in again.',
+        };
+    }
+
+    // ================================================
+    // VERIFY EMAIL OTP
+    // ================================================
+
+    async verifyEmail(dto: VerifyEmailDto) {
+        // 1. Validate and consume the OTP.
+        // The service updates emailVerified in PostgreSQL.
+        const userId = await this.emailVerificationService.verify(dto);
+
+        // 2. Fetch the verified user.
+        const user = await this.usersService.findById(userId);
+
+        if (!user || !user.isActive || !user.emailVerified) {
+            throw new UnauthorizedException('Account verification failed');
+        }
+
+        // 3. Generate a new login session ID.
+        const sessionId = randomUUID();
+
+        // 4. Generate signed JWTs using the existing
+        // AuthService token generation method.
+        const tokens = await this.generateTokens(
+            user.id,
+            sessionId,
+            user.tokenVersion,
+        );
+
+        // 5. Save refresh session in PostgreSQL.
+        await this.sessionRepository.insert({
+            id: sessionId,
+            userId: user.id,
+            refreshTokenHash: hashRefreshToken(tokens.refreshToken),
+            expiresAt: new Date(Date.now() + REFRESH_TOKEN_MS),
+            revokedAt: null,
+        });
+
+        // 6. Return authenticated session information.
+        return {
+            message: 'Email verified successfully',
+            emailVerified: true,
+            nextStep: 'ONBOARDING',
+            ...tokens,
+
+            user: {
+                id: user.id,
+                firstName: user.firstName,
+                lastName: user.lastName,
+                email: user.email,
+                platformRole: user.platformRole,
+                emailVerified: user.emailVerified,
+            },
         };
     }
 }

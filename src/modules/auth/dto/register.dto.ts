@@ -1,27 +1,50 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsEmail, IsString, MaxLength, MinLength } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  Equals, IsEmail, IsOptional, IsString, Matches, MaxLength,
+  MinLength, ValidateIf,
+} from 'class-validator';
 
+/** Supports the legacy firstName/lastName contract and the new fullName UI. */
 export class RegisterDto {
-  @IsString()
-  @MinLength(2)
-  @MaxLength(80)
-  @ApiProperty({ example: 'TestUser' })
-  firstName: string;
+  @ApiPropertyOptional({ example: 'Abhay Sharma' })
+  @IsOptional() @IsString() @MinLength(2) @MaxLength(160)
+  fullName?: string;
 
-  @IsString()
-  @MinLength(2)
-  @MaxLength(80)
-  @ApiProperty({ example: 'TestUser' })
-  lastName: string;
+  @ApiPropertyOptional({ example: 'Abhay' })
+  @ValidateIf(o => !o.fullName)
+  @IsString() @MinLength(2) @MaxLength(80)
+  firstName?: string;
 
-  @IsEmail()
-  @MaxLength(254)
-  @ApiProperty({ example: 'testuser@example.com' })
-  email: string;
+  @ApiPropertyOptional({ example: 'Sharma' })
+  @ValidateIf(o => !o.fullName)
+  @IsString() @MinLength(2) @MaxLength(80)
+  lastName?: string;
 
-  @IsString()
-  @MinLength(12)
-  @MaxLength(128)
-  @ApiProperty({ example: 'ExampleLongPassword!42', minLength: 12 })
-  password: string;
+  @ApiPropertyOptional({ example: 'ABC Retail Pvt Ltd' })
+  @IsOptional() @IsString() @MinLength(2) @MaxLength(120)
+  businessName?: string;
+
+  @ApiProperty({ example: 'abhay@abcretail.in' })
+  @IsEmail() @MaxLength(254)
+  email!: string;
+
+  @ApiPropertyOptional({ example: '+919876543210', description: 'E.164 format' })
+  @IsOptional() @Matches(/^\+[1-9]\d{7,14}$/, {message: 'mobileE164 must be in E.164 format, e.g. +919876543210'})
+  mobileE164?: string;
+
+  @ApiProperty({ example: 'ExampleLongPassword!42' })
+  @IsString({message: 'Password must be text'})
+  @MinLength(12, {message: 'Password must contain at least 12 characters'})
+  @MaxLength(128, {message: 'Password must not exceed 128 characters'})
+  @Matches(/\p{L}/u, {message: 'Password must contain at least one letter'})
+  @Matches(/\p{N}/u, {message: 'Password must contain at least one number'})
+  @Matches(/[^\p{L}\p{N}\s]/u, {message: 'Password must contain at least one special character'})
+  @Matches(/^\S+$/u, {message: 'Password must not contain whitespace'})
+  password!: string;
+
+  /** Transitional compatibility: require consent for the redesigned signup payload. */
+  @ApiPropertyOptional({ example: true, description: 'Required for redesigned signup flow' })
+  @ValidateIf(o => Boolean(o.fullName || o.businessName || o.mobileE164))
+  @Equals(true, {message: 'You must accept the Terms of Service and Privacy Policy'})
+  termsAccepted?: boolean;
 }
