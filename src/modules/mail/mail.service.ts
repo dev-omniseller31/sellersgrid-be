@@ -71,4 +71,45 @@ export class MailService {
             ].join('\n'),
         });
     }
+
+
+    /**
+     * Send SellersGrid email verification OTP.
+     *
+     * OTP validity: 10 minutes.
+     * The OTP must never be returned through the API.
+     */
+    async sendEmailVerificationOtp(email: string, otp: string): Promise<void> {
+        const senderEmail = this.configService.getOrThrow<string>('SMTP_FROM');
+
+        const subject = 'Verify your SellersGrid email address';
+
+        const emailText = [
+            'Hello,',
+            '',
+            'Welcome to SellersGrid!',
+            '',
+            'Use the following verification code to confirm your email address:',
+            '',
+            otp,
+            '',
+            'This code expires in 10 minutes.',
+            '',
+            'Do not share this code with anyone.',
+            '',
+            'If you did not create a SellersGrid account,',
+            'you can safely ignore this email.',
+            '',
+            'Regards,',
+            'SellersGrid Team',
+        ].join('\n');
+
+        await this.transporter.sendMail({
+            from: senderEmail,
+            to: email,
+            subject,
+            text: emailText,
+        });
+    }
+
 }
