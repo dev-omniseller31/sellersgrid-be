@@ -36,27 +36,51 @@ export class UsersService {
         });
     }
 
+    
     async create(input: {
-        firstName: string;
-        lastName: string;
-        email: string;
-        passwordHash: string;
+    firstName: string;
+    lastName: string;
+    email: string;
+    passwordHash: string;
+    businessName: string;
+    mobileE164: string;
+    termsAcceptedAt: Date;
+    termsVersion: string;
     }): Promise<UserEntity> {
         const user = this.userRepository.create({
+            // Personal information
             firstName: input.firstName.trim(),
             lastName: input.lastName.trim(),
             email: input.email.trim().toLowerCase(),
+
+            // Password
             passwordHash: input.passwordHash,
+
+            // Registration information
+            phoneE164: input.mobileE164,
+            registrationBusinessName:
+            input.businessName.trim(),
+
+            // Terms acceptance
+            termsAcceptedAt: input.termsAcceptedAt,
+            termsVersion: input.termsVersion,
+
+            // Default platform permissions
             platformRole: PlatformRole.USER,
+
+            // Account status
             isActive: true,
 
-            // New accounts must complete OTP verification.
+            // Email verification
             emailVerified: false,
             emailVerificationRequired: true,
             emailVerifiedAt: null,
+
+            // JWT invalidation version
             tokenVersion: 0,
         });
 
         return this.userRepository.save(user);
     }
+
 }
